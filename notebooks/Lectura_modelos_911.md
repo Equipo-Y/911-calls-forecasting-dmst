@@ -1,6 +1,6 @@
 # Qué explica cada modelo: llamadas al 911, Montgomery County, PA
 
-Complemento del notebook [Modelado_911_Calls_Montgomery.ipynb](Modelado_911_Calls_Montgomery.ipynb). Todos los números salen de las celdas del notebook (secciones 5 a 8.1).
+Complemento de los notebooks [Modelado_911_Calls_Montgomery.ipynb](Modelado_911_Calls_Montgomery.ipynb) (secciones 1 a 4 de este documento, que salen de las secciones 5 a 8.1 del notebook) y [Modelado_por_categoria_911.ipynb](Modelado_por_categoria_911.ipynb) (sección 5: modelos por tipo de llamada, H3). Todos los números salen de las celdas de esos notebooks.
 
 **Objetivo**: pronosticar `n_calls`, la cantidad de llamadas por hora.
 **Test**: los últimos 30 días (720 horas), del 29/06/2020 16:00 al 29/07/2020 15:00.
@@ -150,7 +150,113 @@ Leyenda de las fichas: ✅ explica bien · 🟡 explica a medias · ❌ no ve.
 
 ---
 
-## 5. Conclusiones
+## 5. Modelos por tipo de llamada (H3)
+
+**Pregunta**: ¿conviene un modelo para el total de llamadas o un modelo para cada tipo de emergencia (EMS, Traffic, Fire)? Mismo test, mismo esquema a ciegas. Se compara en tres niveles:
+
+- **Total**: el modelo del total (*directo*) contra la suma de los modelos por tipo (*bottom-up*).
+- **Cada tipo**: el modelo propio del tipo contra el pronóstico del total repartido según la proporción de cada tipo en cada hora del día, calculada en la ventana de 90 días (*top-down*).
+- **Turnos de 8 h** (0–8, 8–16 y 16–24 h): el error en el total de llamadas de cada turno, que es como se asigna el personal.
+
+### 5.1 Las tres series no se parecen
+
+| Serie | Llamadas por hora (media) | Proporción del total | Horas en cero (últimos 120 días) | Volumen el 06/07 y el 10/07 |
+|---|---|---|---|---|
+| EMS | 8.2 | 50% | 0.5% | 1.24 y 1.07 veces un día típico |
+| Traffic | 5.7 | 35% | 20.5% | 1.96 y 2.34 |
+| Fire | 2.5 | 15% | 19.6% | 2.22 y 2.11 |
+| Total | 16.3 | 100% | 0.2% | 1.61 y 1.61 |
+
+- **EMS** es la serie más regular (ACF en el lag 24 = 0.47, contra 0.17 de Traffic y 0.18 de Fire).
+- **Traffic** tiene un ciclo propio: pesa 33–35% del total a las 14–15 h y 11–12% de madrugada.
+- **Los días anómalos del test son de Traffic y Fire**. EMS casi no cambió.
+
+### 5.2 Parte 1: el mismo SARIMA(2,0,1)(1,1,1,24) para cada serie
+
+| Serie | Un modelo | Un modelo por tipo | Ingenuo 24 h | Diebold-Mariano p (toda la prueba / sin 06/07 y 10/07) |
+|---|---|---|---|---|
+| Total | **6.47** (directo) | 6.51 (bottom-up) | 8.38 | 0.023 / 0.071 |
+| EMS | **3.03** (top-down) | 3.04 | 4.00 | 0.34 / 0.61 |
+| Traffic | 3.66 (top-down) | **3.64** | 4.80 | 0.003 / 0.007 |
+| Fire | 2.40 (top-down) | **2.39** | 3.18 | 0.45 / <0.001 |
+
+- ✅ **Los dos enfoques ven lo mismo**: en todos los niveles la diferencia es menor al 1%, y los dos son ~24% mejores que el ingenuo de 24 h en las cuatro series. La proporción por hora del top-down ya capta casi todo el ciclo propio de cada tipo.
+- 🟡 **Diferencias significativas, pero no relevantes**: con 720 horas de prueba, el test de Diebold-Mariano detecta diferencias muy chicas. El directo gana en el total (el bottom-up suma los errores de nivel de los tres modelos: sesgo −1.30 contra −1.12); el modelo propio gana en Traffic, y en Fire solo sin los días anómalos.
+- 🟡 **Turnos de 8 h**: la conclusión es la misma. Lo que cambia mucho es la dificultad de cada servicio: el error medio por turno es ~12% del volumen en EMS, pero ~29% en Traffic y en Fire.
+- ❌ **Los SARIMA de Traffic y Fire son modelos débiles**: el Ljung-Box rechaza ruido blanco (p = 0.011 y 0.001), en Fire el MA estacional llega al límite de invertibilidad (`ma.S.L24 = −1.000`) y el límite inferior del IC es negativo en el 100% de las horas, algo inútil para un conteo. Solo el SARIMA de EMS tiene intervalos bien calibrados (cobertura 94.3%).
+- ❌ **Los días anómalos**: ningún enfoque los anticipa.
+
+### 5.3 Parte 2: el mejor modelo para cada tipo
+
+Para cada serie se elige, **por validación** (los últimos 30 días del train, sin los outliers del 03/06 y el 04/06), el mejor entre 7 candidatos. Después se reentrena y se evalúa una sola vez en la prueba.
+
+**RMSE de validación** (decide la elección; ★ = elegido):
+
+| Candidato | Total | EMS | Traffic | Fire |
+|---|---|---|---|---|
+| SARIMA | 5.10 | 3.06 | 2.52 | 1.82 |
+| SARIMA sobre log(1 + y) | 5.05 | 3.03 | 2.50 | 1.80 |
+| SARIMAX + día de semana | 5.01 | 3.05 | 2.51 | 1.82 |
+| Prophet | 5.60 | ★ 2.99 | 3.05 | 1.80 |
+| Binomial negativa | ★ 4.94 | 3.02 | ★ 2.46 | 1.82 |
+| Perfil semanal (4 semanas) | 5.41 | 3.31 | 2.63 | 2.05 |
+| Ensamble SARIMA + Prophet | 5.17 | 3.00 | 2.58 | ★ 1.80 |
+
+**RMSE de prueba** (solo para reportar; en negrita, el mínimo de cada serie):
+
+| Candidato | Total | EMS | Traffic | Fire |
+|---|---|---|---|---|
+| SARIMA | 6.472 | 3.043 | 3.640 | 2.394 |
+| SARIMA sobre log(1 + y) | **6.399** | 3.040 | 3.519 | **2.369** |
+| SARIMAX + día de semana | 6.489 | 3.053 | 3.634 | 2.425 |
+| Prophet | 6.591 | 3.064 | 3.573 | 2.403 |
+| Binomial negativa | 6.576 | 3.102 | 3.658 | 2.438 |
+| Perfil semanal (4 semanas) | 10.805 | 3.439 | 6.079 | 4.121 |
+| Ensamble SARIMA + Prophet | 6.402 | **3.039** | **3.490** | 2.377 |
+
+Ninguno de los modelos elegidos por validación es el mejor en la prueba. Resultado de la elección:
+
+| Serie | SARIMA (parte 1) | Mejor modelo por tipo | Mejor modelo del total ¹ |
+|---|---|---|---|
+| Total | 6.47 | **6.42** (−0.8%) | 6.58 |
+| EMS | **3.04** | 3.06 (+0.7%) | 3.17 |
+| Traffic | **3.64** | 3.66 (+0.5%) | 3.65 |
+| Fire | 2.39 | **2.38** (−0.7%) | 2.40 |
+
+¹ En cada tipo, el pronóstico de la binomial negativa del total repartido según las proporciones por hora (top-down).
+
+Qué ve cada candidato nuevo:
+
+**SARIMA sobre log(1 + y)**
+- ✅ **Series chicas**: estabiliza la varianza y no da pronósticos negativos. Es el único candidato, junto con el ensamble, que mejora al SARIMA en las cuatro series de la prueba.
+- 🟡 **Ganancia chica**: entre 0.1% (EMS) y 3.3% (Traffic, 3.52 contra 3.64). Es el mejor de la prueba en el total y en Fire, pero en validación no ganó en ninguna serie.
+
+**Binomial negativa** (hora del día × fin de semana + día de semana, últimos 90 días)
+- ✅ **Conteos**: modela los ceros y la sobredispersión de Traffic y Fire. Fue el mejor en validación en el total y en Traffic.
+- ❌ **Cambios de nivel**: es un perfil fijo estimado en 90 días, sin componente autorregresivo. En la prueba quedó peor que el SARIMA en las cuatro series; es el caso más claro de que la validación no se traslada a la prueba (total: 4.94 en validación, 6.58 en la prueba).
+
+**Prophet por tipo**
+- 🟡 **EMS**: es la serie más regular y ganó la validación (2.99), pero en la prueba quedó apenas peor que el SARIMA (3.06 contra 3.04). Arrastra la forma pre-COVID igual que en el total (sección 3.5).
+- 🟡 **Traffic**: en la prueba (3.57) mejora al SARIMA, aunque en validación fue el peor de todos los candidatos (3.05).
+
+**Ensamble SARIMA + Prophet**
+- ✅ **Errores que se compensan**: el SARIMA acierta el nivel y la forma de 2020; Prophet distingue días. Promediarlos mejora al SARIMA en las cuatro series de la prueba y da el mejor resultado en EMS y Traffic (Traffic 3.49, un 4% menos que el SARIMA). En el total queda prácticamente igual al log-SARIMA (6.402 contra 6.399).
+- 🟡 **Elegido solo en Fire**: en validación quedó atrás en el total y en Traffic.
+
+**Perfil semanal (promedio de cada hora de la semana en las últimas 4 semanas)**
+- ❌ **Outliers**: su ventana (01/06 al 29/06) incluye el 03/06 y el 04/06, y el promedio los lleva al perfil de miércoles y jueves. Es el peor candidato en la prueba en las cuatro series.
+- ❌ **Ruido**: con 4 semanas, cada hora de la semana es el promedio de solo 4 valores.
+
+### 5.4 Lectura sobre H3
+
+- **H3 no se confirma**, ni con el mismo SARIMA para todo ni con el mejor modelo para cada tipo: separar por tipo cambia el error en menos de 1%, para un lado o para el otro según la serie. Por turno de 8 h, el SARIMA de la parte 1 sigue siendo igual o mejor en las cuatro series.
+- **"Un modelo por tipo" le gana a "el mejor modelo del total"** (DM p < 0.001), pero porque la binomial negativa del total generaliza mal, no por separar por tipo.
+- **La selección por validación no es confiable aquí**: los candidatos están a menos de 2% entre sí en validación (en Fire, de 1.80 a 1.82), y la validación (junio) y la prueba (julio) son momentos distintos de la recuperación post-confinamiento.
+- **Para pronosticar por servicio alcanza con un modelo del total más las proporciones por hora.** El margen de mejora no está en separar los modelos, sino en usar un modelo robusto y fijo (log-SARIMA o ensamble) y en anticipar los días anómalos de Traffic y Fire.
+
+---
+
+## 6. Conclusiones
 
 1. **A ciegas, gana el SARIMA (6.47)**, pero SARIMAX, Prophet y LSTM quedan muy cerca (6.49–6.64). La ventaja del SARIMA viene de aprender solo del régimen reciente (la ventana de 90 días post-COVID), no de una estructura más rica.
 2. **Prophet y la LSTM fallan por lo mismo**: aprenden de toda la historia y arrastran la forma pre-COVID de los ciclos diario y semanal. Es una lección sobre los **quiebres de régimen**: más historia no siempre ayuda.
@@ -158,4 +264,6 @@ Leyenda de las fichas: ✅ explica bien · 🟡 explica a medias · ❌ no ve.
 4. **Si importan los intervalos, Prophet es el mejor** (93% de cobertura, ~20 llamadas de ancho). Los del SARIMA son demasiado anchos y la LSTM no los da.
 5. **Con datos actualizados día a día, la LSTM es la mejor (6.41)**. Para saber si le gana al SARIMA en ese esquema, habría que pronosticar el SARIMA también con origen móvil.
 
-**Próximos pasos sugeridos**: (1) evaluar SARIMA y Prophet con origen móvil; (2) repetir la evaluación en un período sin COVID, por ejemplo los últimos 30 días de 2019; (3) probar un ensamble de SARIMA con Prophet o con la LSTM, que cometen errores distintos.
+6. **Separar por tipo de llamada no mejora el pronóstico (H3 no se confirma)**: ni con el mismo SARIMA para cada tipo ni eligiendo el mejor modelo por tipo, la diferencia supera el 1% (sección 5).
+
+**Próximos pasos sugeridos**: (1) evaluar SARIMA y Prophet con origen móvil; (2) repetir la evaluación en un período sin COVID, por ejemplo los últimos 30 días de 2019; (3) confirmar en ese período el log-SARIMA y el ensamble SARIMA + Prophet, fijados de antemano para todas las series (en esta prueba mejoran al SARIMA en las cuatro, pero eso se vio mirando la prueba); (4) agregar información que anticipe los días anómalos de Traffic y Fire, por ejemplo el clima.
