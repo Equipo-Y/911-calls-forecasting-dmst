@@ -185,18 +185,47 @@ if 'eda' in which:
     f.tight_layout(pad=0.4); save(f, 'acf-pacf')
 
     # Slide 11: partición train/test, serie diaria (10.72 x 2.60)
-    f = fig(10.72, 2.60); ax = f.add_subplot()
-    tr_d, te_d = daily[daily.index < test.index[0].normalize()], daily[daily.index >= test.index[0].normalize()]
-    ax.axvspan(train.index[-2160], train.index[-1], color=C['sarima'], alpha=0.10, lw=0, label='Ventana del SARIMA (últimos 90 días)')
-    ax.plot(tr_d.index, tr_d.values.clip(max=650), color=C['Traffic'], lw=0.8, label='Entrenamiento (39.914 h)')
-    ax.plot(te_d.index, te_d.values, color=C['sarima'], lw=1.4, label='Prueba (720 h, jul. 2020)')
-    ax.set_ylim(0, 820); ax.set_ylabel('Llamadas por día')
-    ax.set_xlabel('Fecha  ·  días con más de 650 llamadas recortados en el gráfico (máx.: 2.187, el 2/3/2018)')
-    ax.set_yticks([0, 200, 400, 600])
+    # Izquierda: toda la historia. Derecha: zoom de los últimos 4 meses con las fechas de corte.
+    # El 29/06 mezcla horas de entrenamiento y de prueba (el corte es a las 16 h), así que no se dibuja como punto diario.
+    cut, w0 = test.index[0], train.index[-2160]
+    tr_d = daily[daily.index < cut.normalize()]
+    te_d = daily[daily.index > cut.normalize()]
+    f = fig(10.72, 2.60); gs = f.add_gridspec(1, 2, width_ratios=[1.9, 1], wspace=0.08)
+    ax, az = f.add_subplot(gs[0]), f.add_subplot(gs[1])
+    for a in (ax, az):
+        a.axvspan(w0, cut, color=C['sarima'], alpha=0.10, lw=0)
+        a.plot(tr_d.index, tr_d.values.clip(max=650), color=C['Traffic'], lw=0.8 if a is ax else 1.2)
+        a.plot(te_d.index, te_d.values, color=C['sarima'], lw=1.4)
+        a.axvline(cut, color=INK, lw=1.1)
+        a.set_ylim(0, 820); a.set_yticks([0, 200, 400, 600])
+    # historia completa
+    ax.plot([], [], color=C['Traffic'], lw=1.2, label='Entrenamiento (39.914 h)')
+    ax.plot([], [], color=C['sarima'], lw=1.4, label='Prueba (720 h)')
+    ax.fill_between([], [], color=C['sarima'], alpha=0.10, lw=0, label='Ventana del SARIMA (90 días)')
     ax.legend(loc='upper left', ncol=3)
+    ax.set_ylabel('Llamadas por día')
+    ax.set_xlabel('Fecha  ·  días con más de 650 llamadas recortados (máx.: 2.187, el 2/3/2018)')
     ax.xaxis.set_major_locator(mdates.YearLocator()); ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y'))
-    ax.margins(x=0.005)
-    f.tight_layout(pad=0.4); save(f, 'particion-train-test')
+    ax.set_xlim(daily.index[0], daily.index[-1] + pd.Timedelta(days=10))
+    ax.add_patch(plt.Rectangle((mdates.date2num(pd.Timestamp('2020-03-01')), 5), 160, 800, fill=False, ec=MUTED, lw=0.8, ls='--'))
+    ax.text(pd.Timestamp('2020-03-01') - pd.Timedelta(days=10), 790, 'zoom →', ha='right', va='top', fontsize=8.5, color=MUTED)
+    # zoom con las fechas de corte
+    az.set_xlim(pd.Timestamp('2020-03-01'), pd.Timestamp('2020-08-06'))
+    az.tick_params(labelleft=False)
+    az.xaxis.set_major_locator(mdates.MonthLocator())
+    az.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: MES_CORTO[mdates.num2date(v).month] + '.'))
+    az.set_xlabel('2020')
+    az.axvline(w0, color=C['sarima'], lw=1, ls=':')
+    ymark = 700
+    az.annotate('', (w0, ymark), (cut, ymark), arrowprops=dict(arrowstyle='<->', color=C['sarima'], lw=1))
+    az.text(w0 + (cut - w0) / 2, ymark + 20, 'entrena el SARIMA: 90 días', ha='center', va='bottom', fontsize=8.5, color=C['sarima'])
+    az.annotate('', (cut, ymark), (te_d.index[-1] + pd.Timedelta(days=1), ymark), arrowprops=dict(arrowstyle='<->', color=INK, lw=1))
+    az.text(cut + pd.Timedelta(days=15), ymark + 20, 'prueba:\n30 días', ha='center', va='bottom', fontsize=8.5, color=INK, linespacing=0.95)
+    az.text(w0 + pd.Timedelta(days=2), 90, '31/03/2020', fontsize=8.5, color=C['sarima'], fontweight='bold')
+    az.text(cut - pd.Timedelta(days=2), 90, 'Corte\n29/06/2020 16:00', ha='right', fontsize=8.5, color=INK, fontweight='bold')
+    az.set_title('Últimos meses', fontsize=9.5, color=INK2)
+    f.subplots_adjust(left=0.055, right=0.995, top=0.9, bottom=0.2)
+    save(f, 'particion-train-test')
 
 if 'results' in which:
     P = pd.read_csv(os.path.join(preds, 'test_preds.csv'), index_col=0, parse_dates=True)
